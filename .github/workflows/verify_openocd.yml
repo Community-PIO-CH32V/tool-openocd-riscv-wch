@@ -1,13 +1,25 @@
 name: Verify openocd
 
-on: [push, pull_request]
+# The binary here was fixed on the fix/dylib branch: it must run on Apple
+# Silicon with its libraries from bin/ and a valid signature.
+
+on: [push, pull_request, workflow_dispatch]
 
 jobs:
   verify-openocd:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: List dependencies
-        run: otool -L ./bin/openocd
-      - name: Try to run openocd
-        run: ./bin/openocd --version || true
+      - name: Dependencies and signatures
+        run: |
+          set -e
+          otool -L bin/openocd
+          codesign --verify --verbose bin/openocd bin/libusb-1.0.0.dylib bin/libhidapi.0.dylib
+      - name: Run from a copy elsewhere, without system libusb/hidapi
+        run: |
+          set -e
+          brew uninstall --ignore-dependencies libusb hidapi || true
+          dest="$RUNNER_TEMP/pkg"
+          cp -R . "$dest"
+          cd /
+          "$dest/bin/openocd" --version
