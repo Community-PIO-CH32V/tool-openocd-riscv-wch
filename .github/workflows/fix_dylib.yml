@@ -1,50 +1,48 @@
 name: Fix dylib dependencies
 
-on: [push, pull_request]
+# bin/openocd here is WCH's binary from MounRiver Studio as shipped: it looks
+# for libusb and hidapi inside MounRiver's folders. This job points it at the
+# copies next to it, re-signs it, checks it runs from anywhere, and uploads
+# the files for the darwin_arm branch.
+
+on: [push, pull_request, workflow_dispatch]
 
 jobs:
-  check-dylib:
-    strategy:
-      fail-fast: false
-      matrix:
-        # See https://github.com/actions/runner-images?tab=readme-ov-file#available-images
-        os: [macos-latest]
-    runs-on: ${{ matrix.os }}
+  fix-dylib:
+    # Apple Silicon runner, like the binary
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install dependencies with brew
+      - name: Dependencies before
         run: |
-          brew install libusb hidapi
-      - name: List dependencies (macOS)
-        run: otool -L ./bin/openocd
-      - name: Try to run unfixed openocd
-        run: ./bin/openocd --version || true
-      - name: Fix dylib dependencies
+          file bin/openocd bin/libusb-1.0.0.dylib bin/libhidapi.0.dylib
+          otool -L bin/openocd
+      - name: Make sure no system libusb/hidapi can hide a mistake
+        run: brew uninstall --ignore-dependencies libusb hidapi || true
+      - name: Point openocd at the libraries next to it
+        working-directory: bin
         run: |
-          cd bin
-          # Copy dylib files from homebrew
-          cp /opt/homebrew/opt/libusb/lib/libusb-1.0.0.dylib .
-          cp /opt/homebrew/opt/hidapi/lib/libhidapi.0.dylib .
-          
-          # Check architecture of dylib files
-          echo "Architecture info:"
-          file libusb-1.0.0.dylib
-          file libhidapi.0.dylib
-          file openocd
-          
-          # Fix openocd binary to use local dylibs
-          echo "Fixing openocd dependencies..."
-          install_name_tool -change /opt/homebrew/opt/libusb/lib/libusb-1.0.0.dylib "@executable_path/./libusb-1.0.0.dylib" ./openocd
-          install_name_tool -change /opt/homebrew/opt/hidapi/lib/libhidapi.0.dylib "@executable_path/./libhidapi.0.dylib" ./openocd
-          
-          # Verify the changes
-          otool -L ./openocd
-      - name: Uninstall brew packages to verify self-contained binary
+          set -e
+          for lib in libusb-1.0.0.dylib libhidapi.0.dylib; do
+            old=$(otool -L openocd | awk -v l="$lib" '$1 ~ l"$" {print $1}')
+            echo "$lib: $old"
+            test -n "$old"
+            install_name_tool -change "$old" "@executable_path/./$lib" openocd
+          done
+          # install_name_tool invalidates the signature; arm64 needs a valid one
+          codesign --force --sign - openocd
+          codesign --verify --verbose openocd
+          codesign --verify --verbose libusb-1.0.0.dylib libhidapi.0.dylib
+          otool -L openocd
+      - name: Run from a copy elsewhere, as an installed package would
         run: |
-          brew uninstall --ignore-dependencies libusb hidapi
-      - name: Try to run fixed openocd
-        run: ./bin/openocd --version || true
-      - name: Upload fixed openocd
+          set -e
+          dest="$RUNNER_TEMP/pkg"
+          cp -R . "$dest"
+          cd /
+          "$dest/bin/openocd" --version
+          DYLD_PRINT_LIBRARIES=1 "$dest/bin/openocd" --version 2>&1 | grep -E 'libusb|hidapi'
+      - name: Upload fixed files
         uses: actions/upload-artifact@v4
         with:
           name: openocd-fixed
